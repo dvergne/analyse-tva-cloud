@@ -3,99 +3,111 @@ import pandas as pd
 import os
 from datetime import datetime
 
-# Configuration de l'app
 st.set_page_config(page_title="Analyse TVA - Cloud", layout="wide")
-st.title("📊 Analyse TVA – Version Cloud")
-st.markdown("Déposez votre **fichier Grand Livre (Excel)** pour analyser et enregistrer les factures.")
 
-output_path = "factures_validées.xlsx"
+st.title("📊 Analyse TVA – Version Cloud (sans OCR)")
+st.markdown("Cette version permet d'ajouter, modifier et marquer comme payées les factures déjà connues.")
 
-# --- Upload fichier Grand Livre ---
-uploaded_file = st.file_uploader("📁 Charger le fichier Grand Livre (Excel)", type=["xlsx"])
+OUTPUT_FILE = "factures_pdf_validées.xlsx"
 
-if uploaded_file:
-    try:
-        df_gl = pd.read_excel(uploaded_file)
-        st.success("📄 Fichier Grand Livre chargé avec succès.")
-        st.dataframe(df_gl, use_container_width=True)
-    except Exception as e:
-        st.error(f"❌ Erreur de lecture du fichier : {e}")
+# ======================
+# CHARGEMENT DES DONNÉES
+# ======================
+def charger_base():
+    if os.path.exists(OUTPUT_FILE):
+        try:
+            df = pd.read_excel(OUTPUT_FILE)
+        except:
+            df = pd.DataFrame(columns=["Fournisseur", "Numéro de facture", "Date", "Montant HT", "Montant TTC", "Net à payer", "Date de paiement"])
+    else:
+        df = pd.DataFrame(columns=["Fournisseur", "Numéro de facture", "Date", "Montant HT", "Montant TTC", "Net à payer", "Date de paiement"])
 
-# --- Lecture des factures déjà enregistrées ---
-try:
-    df_factures = pd.read_excel(output_path)
-except FileNotFoundError:
-    df_factures = pd.DataFrame(columns=[
-        "Fournisseur", "Numéro de facture", "Date", "Montant HT",
-        "Montant TTC", "Net à payer", "Date de paiement"
-    ])
+    if "Date de paiement" not in df.columns:
+        df["Date de paiement"] = pd.NaT
 
-# --- Saisie / correction facture ---
-st.markdown("## ✏️ Ajouter ou corriger une facture")
+    return df
 
-with st.form("form_saisie"):
+def sauvegarder(df):
+    df.to_excel(OUTPUT_FILE, index=False)
+
+df_factures = charger_base()
+
+# ======================
+# AJOUT / MODIFICATION
+# ======================
+st.subheader("➕ Ajouter ou modifier une facture")
+
+with st.form("form_ajout"):
     fournisseur = st.text_input("Fournisseur")
     numero = st.text_input("Numéro de facture")
-    date = st.text_input("Date")
+    date_facture = st.text_input("Date")
     ht = st.text_input("Montant HT")
     ttc = st.text_input("Montant TTC")
     net = st.text_input("Net à payer")
     submit = st.form_submit_button("💾 Enregistrer")
 
-if submit:
-    if numero.strip():
-        df_factures = df_factures[df_factures["Numéro de facture"].astype(str).str.strip().str.upper() != numero.strip().upper()]
-        new_row = {
-            "Fournisseur": fournisseur,
-            "Numéro de facture": numero,
-            "Date": date,
-            "Montant HT": ht,
-            "Montant TTC": ttc,
-            "Net à payer": net,
-            "Date de paiement": pd.NaT
-        }
-        df_factures = pd.concat([df_factures, pd.DataFrame([new_row])], ignore_index=True)
-        df_factures.to_excel(output_path, index=False)
-        st.success("✅ Facture enregistrée.")
+if submit and numero.strip():
+    # Supprimer un éventuel doublon existant
+    df_factures = df_factures[df_factures["Numéro de facture"].astype(str).str.upper() != numero.strip().upper()]
 
-# --- Téléchargement fichier Excel final ---
-if os.path.exists(output_path):
-    with open(output_path, "rb") as f:
+    nouvelle_ligne = {
+        "Fournisseur": fournisseur,
+        "Numéro de facture": numero,
+        "Date": date_facture,
+        "Montant HT": ht,
+        "Montant TTC": ttc,
+        "Net à payer": net,
+        "Date de paiement": pd.NaT
+    }
+
+    df_factures = pd.concat([df_factures, pd.DataFrame([nouvelle_ligne])], ignore_index=True)
+    sauvegarder(df_factures)
+    st.success("✅ Facture enregistrée.")
+    st.rerun()
+
+# ======================
+# MARQUER COMME PAYÉE
+# ======================
+
+st.subheader("💼 Paiement des factures")
+
+afficher_toutes = st.checkbox("Afficher aussi les factures payées")
+
+df_affichage = df_factures if afficher_toutes else df_factures[df_factures["Date de paiement"].isna()]
+df_affichage = df_affichage[df_affichage["Numéro de facture"].notna()]
+
+if df_affichage.empty:
+    st.info("🎉 Aucune facture à afficher.")
+else:
+    num = st.selectbox("Sélectionner une facture :", df_affichage["Numéro de facture"])
+
+    ligne = df_factures[df_factures["Numéro de facture"] == num].iloc[0]
+    date_payee = ligne["Date de paiement"]
+
+    if pd.isna(date_payee):
+        if st.button("💸 Marquer comme payée"):
+            df_factures.loc[df_factures["Numéro de facture"] == num, "Date de paiement"] = datetime.now().date()
+            sauvegarder(df_factures)
+            st.success("💰 Facture marquée comme payée.")
+            st.rerun()
+    else:
+        st.write(f"Déjà payée le : **{date_payee}**")
+        if st.button("❌ Supprimer la date de paiement"):
+            df_factures.loc[df_factures["Numéro de facture"] == num, "Date de paiement"] = pd.NaT
+            sauvegarder(df_factures)
+            st.success("🔁 Paiement annulé.")
+            st.rerun()
+
+# ======================
+# TÉLÉCHARGEMENT
+# ======================
+st.subheader("📥 Télécharger le fichier complet")
+
+if os.path.exists(OUTPUT_FILE):
+    with open(OUTPUT_FILE, "rb") as f:
         st.download_button(
             label="📥 Télécharger les factures validées",
             data=f.read(),
-            file_name="factures_validées.xlsx",
+            file_name="factures_pdf_validées.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         )
-
-# --- Nettoyage ---
-if st.button("🧹 Supprimer les lignes vides"):
-    df_factures = df_factures[df_factures["Numéro de facture"].notna()]
-    df_factures = df_factures[df_factures["Numéro de facture"].astype(str).str.strip() != ""]
-    df_factures.to_excel(output_path, index=False)
-    st.success("✨ Nettoyage effectué.")
-    st.rerun()
-
-# --- Paiement ---
-st.markdown("## 💸 Marquer une facture comme payée")
-
-try:
-    if "Date de paiement" not in df_factures.columns:
-        df_factures["Date de paiement"] = pd.NaT
-
-    df_non_payees = df_factures[df_factures["Date de paiement"].isna()]
-    df_non_payees = df_non_payees[df_non_payees["Numéro de facture"].astype(str).str.strip() != ""]
-
-    if df_non_payees.empty:
-        st.info("🎉 Aucune facture en attente de paiement.")
-    else:
-        selected = st.selectbox("Choisir une facture :", df_non_payees["Numéro de facture"])
-        if st.button("💰 Marquer comme payée"):
-            df_factures.loc[df_factures["Numéro de facture"] == selected, "Date de paiement"] = datetime.now().date()
-            df_factures.to_excel(output_path, index=False)
-            st.success(f"Facture {selected} marquée comme payée.")
-            st.rerun()
-
-except Exception as e:
-    st.error(f"❌ Erreur : {e}")
-
